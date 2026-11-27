@@ -1,5 +1,6 @@
 {% include "header.html" %}
-<div style="float: left">
+<div class="share-toolbar">
+<div class="share-toolbar-actions">
   {% if pasta.content != "" %}
   <button id="copy-text-button" class="small-button" style="margin-right:
   0.5rem">{{ "Copy Text"|t }}</button>
@@ -19,7 +20,7 @@
   {%- endif %}
  
 </div>
-<div style="float: right; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+<div class="share-toolbar-actions share-toolbar-links">
   <a href="{{ args.public_path_as_str()  }}/upload/{{pasta.id_as_animals()}}"><i>{{pasta.id_as_animals()}}</i></a>
   {% if args.public_path_as_str() != "" %}
   <button id="copy-url-button" class="small-button">{{ "Copy URL"|t }}</button>
@@ -41,13 +42,11 @@
   {%- endif %}
   
 </div>
-
-<br>
-<br>
+</div>
 
 {% if pasta.content != "" %}
 <div class="code-container">
-  <div style="clear: both;">
+  <div>
     {% if pasta.extension == "auto" %}
     <pre><code id="code">{{pasta.content_escaped()}}</code></pre>
     {% else if args.highlightsyntax %}
@@ -313,6 +312,33 @@ pasta.file_embeddable() && !pasta.attachments.is_some() %}
 </script>
 
 <style>
+  .share-toolbar,
+  .share-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .share-toolbar {
+    margin-bottom: 1rem;
+  }
+
+  .share-toolbar-links {
+    margin-inline-start: auto;
+  }
+
+  @media (max-width: 640px) {
+    .share-toolbar {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .share-toolbar-links {
+      margin-inline-start: 0;
+    }
+  }
+
   code-line {
     counter-increment: line;
     text-align: right;

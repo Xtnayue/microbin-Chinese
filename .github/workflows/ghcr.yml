@@ -3,7 +3,7 @@ name: Build and push image to GHCR
 # 什么时候跑：
 #   - 推 master：产出 latest + master + sha 三个标签
 #   - 推 v1.2.3 这类 tag：额外产出 1.2.3 / 1.2 两个版本标签
-#   - PR：只构建不推送，用来验证 Dockerfile 还能编过
+#   - PR：构建并运行容器检查，不推送镜像
 #   - 手动触发：给一次「现在就出一版」的机会
 on:
   push:
@@ -24,14 +24,6 @@ concurrency:
   group: ghcr-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # 默认只编 x86_64。arm64 需要 QEMU 模拟，而这个项目要编 vendored OpenSSL
-  # （openssl 的 `vendored` feature）+ SQLite + oniguruma，再加 release 的 LTO，
-  # 模拟下很容易跑满一两个小时。要出 arm64 就改成：
-  #   PLATFORMS: linux/amd64,linux/arm64
-  # 并把下面的 timeout-minutes 提到 300 以上。
-  PLATFORMS: linux/amd64
-
 jobs:
   build:
     name: Build and push
@@ -45,11 +37,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      # 双架构时这一步不能省：arm64 的构建靠 QEMU 模拟。
-      # 只编 amd64 时它不起作用，但留着无害，切换架构时不用再改。
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
@@ -74,8 +61,47 @@ jobs:
             type=sha,format=short
             type=raw,value=latest,enable={{is_default_branch}}
 
-      # PR 来自 fork 时 GITHUB_TOKEN 是只读的，推不上去；
-      # 而且 PR 只需要验证能编过，所以干脆不登录、不推送。
+      - name: Build image locally
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test the built image
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          image=$(head -n 1 <<< "$IMAGE_TAGS")
+          test -n "$image"
+          docker run --rm "$image" --version
+          container=$(docker run -d -p 127.0.0.1::8080 \
+            -e MICROBIN_BIND=0.0.0.0 \
+            -e MICROBIN_PORT=8080 \
+            -e MICROBIN_DISABLE_TELEMETRY=true \
+            -e MICROBIN_DISABLE_UPDATE_CHECKING=true "$image")
+          trap 'docker rm -fv "$container" >/dev/null' EXIT
+          endpoint=$(docker port "$container" 8080/tcp)
+          if ! curl --fail --silent --show-error --retry 15 --retry-connrefused \
+              --retry-delay 1 --max-time 5 "http://$endpoint/" --output /dev/null; then
+            docker logs "$container"
+            exit 1
+          fi
+          status=$(curl --fail --silent --show-error --max-time 10 \
+            --output /dev/null --write-out '%{http_code}' \
+            --form-string 'content=GHCR smoke test' \
+            --form-string 'expiration=1min' \
+            --form-string 'read_access=allow' \
+            --form-string 'write_access=allow' \
+            --form-string 'listed=no' \
+            --form-string 'syntax_highlight=none' "http://$endpoint/upload")
+          test "$status" = 302
+
+      # PR 仅验证镜像，发布需要仓库的 GITHUB_TOKEN。
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
@@ -84,16 +110,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ env.PLATFORMS }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # Dockerfile 里 `cargo build --release` 是整层重编，没有缓存时
-          # 一次要十几分钟。用 GitHub Actions 的缓存后端存这一层，
-          # 之后只有 Cargo.toml / 源码变动才会重编。
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Publish the tested image to GHCR
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then
+              docker push "$tag"
+            fi
+          done <<< "$IMAGE_TAGS"
